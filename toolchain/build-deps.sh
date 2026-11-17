@@ -225,7 +225,11 @@ install_occt_headers() {
 build_occt() {
   local ver=8_0_1 dest="$HERE/occt-8.0.1"
   [[ $MT == 1 ]] && { echo "occt: single-threaded only (no WASM_THREADS=1 build)" >&2; exit 1; }
-  [[ -f "$dest/lib/libTKDESTEP.a" && -f "$dest/lib/libTKFillet.a" ]] && { echo "occt: up to date"; return; }
+  # Patches on top of V8.0.1, in order; occt-patches.txt in the prefix lists the ones it was built
+  # with, so adding one here rebuilds an older install.
+  local patches=(0001-BRepMesh-seam-pcurve-at-edge-parameter.patch 0002-Geom2dAdaptor-unloaded-curve-throws.patch)
+  [[ -f "$dest/lib/libTKDESTEP.a" && -f "$dest/lib/libTKFillet.a" ]] \
+    && [[ "$(cat "$dest/occt-patches.txt" 2>/dev/null)" == "${patches[*]}" ]] && { echo "occt: up to date"; return; }
   fetch "OCCT-V$ver.zip" "https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V$ver.zip"
   local src="$SRC/OCCT-$ver-lib"
   rm -rf "$src"; mkdir -p "$src.tmp"; unzip_to "$DL/OCCT-V$ver.zip" "$src.tmp"
@@ -234,6 +238,10 @@ build_occt() {
   [[ -f "$patch" ]] || patch="$HERE/occt/0001-BRepMesh-seam-pcurve-at-edge-parameter.patch"
   (cd "$src" && git apply --ignore-space-change --whitespace=nowarn "$patch") \
     || { echo "occt: BRepMesh patch did not apply ($patch)" >&2; exit 1; }
+  # A null 2D curve adaptor throws (Standard_NullObject) instead of trapping: native builds get that
+  # from OCC_CONVERT_SIGNALS, which WebAssembly lacks (a fillet on a shelled box trapped the module).
+  (cd "$src" && git apply --whitespace=nowarn "$HERE/occt/${patches[1]}") \
+    || { echo "occt: ${patches[1]} did not apply" >&2; exit 1; }
   sed -i -e 's/ -fexceptions")/")/' -e 's/ -fPIC")/")/' "$src/adm/cmake/occt_defs_flags.cmake"
   # OCC_CONVERT_SIGNALS (OCCT's default on every non-MSVC compiler) makes each OCC_CATCH_SIGNALS
   # call setjmp() inside a C++ try block, so signals can longjmp into a C++ exception. WebAssembly
@@ -274,6 +282,7 @@ build_occt() {
   fi
   cmake --install "$src/build-wasm" >> "$LOGS/occt-build.log" 2>&1 \
     || { tail -30 "$LOGS/occt-build.log"; exit 1; }
+  echo "${patches[*]}" > "$dest/occt-patches.txt"
   echo "occt: installed ($(ls "$dest"/lib/libTK*.a | wc -l) toolkits)"
 }
 

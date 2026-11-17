@@ -1,0 +1,78 @@
+--- a/src/ModelingData/TKG2d/Geom2dAdaptor/Geom2dAdaptor_Curve.cxx
++++ b/src/ModelingData/TKG2d/Geom2dAdaptor/Geom2dAdaptor_Curve.cxx
+@@ -52,6 +52,7 @@
+ #include <Precision.hxx>
+ #include <Standard_DomainError.hxx>
+ #include <Standard_NoSuchObject.hxx>
++#include <Standard_NullObject.hxx>
+ #include <Standard_NotImplemented.hxx>
+ #include <Standard_Integer.hxx>
+ #include <NCollection_Array1.hxx>
+@@ -84,6 +85,22 @@
+ }
+ } // namespace
+ 
++namespace
++{
++// An adaptor that was never loaded (no 2D curve) is evaluated through its null handle. Native
++// builds turn that access violation into a Standard_Failure (OCC_CONVERT_SIGNALS); WebAssembly has
++// no signals, so the call traps and kills the module. Throw the exception the native build would.
++// Seen in ChFi3d's surface/restriction blend (a fillet on a shelled box rolling onto the rim).
++inline const Geom2d_Curve& loadedCurve(const occ::handle<Geom2d_Curve>& theCurve)
++{
++  if (theCurve.IsNull())
++  {
++    throw Standard_NullObject("Geom2dAdaptor_Curve: no curve loaded");
++  }
++  return *theCurve;
++}
++} // namespace
++
+ //=================================================================================================
+ 
+ occ::handle<Adaptor2d_Curve2d> Geom2dAdaptor_Curve::ShallowCopy() const
+@@ -789,7 +806,7 @@
+     }
+ 
+     default:
+-      return myCurve->EvalD0(U);
++      return loadedCurve(myCurve).EvalD0(U);
+   }
+ }
+ 
+@@ -884,7 +901,7 @@
+     }
+ 
+     default:
+-      return myCurve->EvalD1(U);
++      return loadedCurve(myCurve).EvalD1(U);
+   }
+ }
+ 
+@@ -982,7 +999,7 @@
+     }
+ 
+     default:
+-      return myCurve->EvalD2(U);
++      return loadedCurve(myCurve).EvalD2(U);
+   }
+ }
+ 
+@@ -1104,7 +1121,7 @@
+     }
+ 
+     default:
+-      return myCurve->EvalD3(U);
++      return loadedCurve(myCurve).EvalD3(U);
+   }
+ }
+ 
+@@ -1178,7 +1195,7 @@
+     default:
+       break;
+   }
+-  return myCurve->EvalDN(U, N);
++  return loadedCurve(myCurve).EvalDN(U, N);
+ }
+ 
+ //=================================================================================================

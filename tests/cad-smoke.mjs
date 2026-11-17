@@ -179,7 +179,22 @@ const noSk = call('sketch_describe', { doc: d5 });
 ok(!noSk.ok && noSk.error.code === -32022, 'no open sketch → -32022');
 ok(!call('describe_scene', { doc: 999 }).ok, 'unknown doc handle refused');
 
-for (const dd of [doc, d2, d3, d5]) call('doc_close', { doc: dd });
+// A fillet as big as a shelled box's wall: ChFi3d's surface/restriction blend evaluated an unloaded
+// 2D curve adaptor and trapped the module (feature_preview and add_feature alike, "memory access
+// out of bounds"). With toolchain/occt/0002 it is an ordinary refusal; the module stays usable.
+const d6 = S('doc_new (shell + fillet)', 'doc_new', { modeling_origin: [0, 0, 0] }).doc;
+S('box 20', 'box', { doc: d6, plane: 'XY', width: 20, depth: 20, height: 20 });
+const t6 = S('query_topology', 'query_topology', { doc: d6, body: 0 });
+const top6 = t6.faces.reduce((a, f) => (f.normal[2] > a.normal[2] ? f : a), t6.faces[0]);
+S('shell 2 open top', 'add_feature', { doc: d6, type: 'Shell', fields: { shell_face: top6.id, shell_thickness: 2, target_body: 0 } });
+for (const [method, edges] of [['feature_preview', []], ['feature_preview', [5, 7]], ['add_feature', []], ['add_feature', [5, 7]]]) {
+  const fields = { dressup_size: 2, dressup_edges: edges, dressup_edge: edges.length ? edges[0] : -1, face_group: 'All', target_body: 0 };
+  let r = null;
+  try { r = call(method, { doc: d6, type: 'Fillet', fields }); } catch (e) { r = { trap: String(e) }; }
+  ok(!r.trap && r.ok, `${method} Fillet 2 on a 2 mm wall, edges ${JSON.stringify(edges)}: ${r.trap ?? (r.ok ? r.result.error || 'built' : r.error.message)}`);
+}
+
+for (const dd of [doc, d2, d3, d5, d6]) call('doc_close', { doc: dd });
 console.log(`  wasm memory (peak): ${(mod.HEAPU8.length / 1048576).toFixed(0)} MB`);
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
 process.exit(failures ? 1 : 0);
