@@ -56,7 +56,15 @@
 #include <OSD_ThreadPool.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Quantity_ColorRGBA.hxx>
+#include <STEPCAFControl_Reader.hxx>
 #include <STEPControl_StepModelType.hxx>
+#include <TDF_Label.hxx>
+#include <TDocStd_Document.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <STEPControl_Writer.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
@@ -2138,12 +2146,124 @@ std::string write_temp(const std::string& name, const uint8_t* data, size_t len)
     if (!f) fail(kFailure, "cannot write " + path);
     return path;
 }
-std::vector<TopoDS_Shape> read_step_blob(const Ctx& c)
+// ---- STEP colours (CubbySlicer) ----------------------------------------------------------------
+// The colour of each solid Orca's reader yields (same reader, same order: one per top-level solid,
+// else the whole shape), read through XCAF. A solid's colour is its own (surface, then generic),
+// else its part's (an assembly instance or the label it is a subshape of), else the one colour all
+// its faces share; otherwise none. Read-only: nothing here is saved, the host applies the colours
+// (set_body). Any failure of the XCAF pass leaves the solids exactly as read_step_solids gives them,
+// without colours.
+using StepColor = std::optional<std::array<float, 4>>;
+
+bool label_color(const Handle(XCAFDoc_ColorTool)& ct, const TDF_Label& l, Quantity_ColorRGBA& out)
+{
+    return ct->GetColor(l, XCAFDoc_ColorSurf, out) || ct->GetColor(l, XCAFDoc_ColorGen, out);
+}
+
+StepColor solid_color(const Handle(XCAFDoc_ShapeTool)& st, const Handle(XCAFDoc_ColorTool)& ct, const TopoDS_Shape& solid)
+{
+    Quantity_ColorRGBA c;
+    bool found = false;
+    TDF_Label l;
+    if (st->Search(solid, l, true, true, true)) {
+        // The label itself, then upward (a subshape's part, an instance's assembly), and the shape
+        // an instance refers to.
+        for (TDF_Label x = l; !found && !x.IsNull() && XCAFDoc_ShapeTool::IsShape(x); x = x.Father()) {
+            found = label_color(ct, x, c);
+            TDF_Label ref;
+            if (!found && XCAFDoc_ShapeTool::IsReference(x) && XCAFDoc_ShapeTool::GetReferredShape(x, ref)) found = label_color(ct, ref, c);
+        }
+    }
+    if (!found) {
+        // Faces: one colour shared by every face.
+        bool first = true, same = true;
+        Quantity_ColorRGBA fc;
+        for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More() && same; ex.Next()) {
+            Quantity_ColorRGBA f;
+            if (!(ct->GetColor(ex.Current(), XCAFDoc_ColorSurf, f) || ct->GetColor(ex.Current(), XCAFDoc_ColorGen, f))) { same = false; break; }
+            if (first) { fc = f; first = false; }
+            else if (!(f == fc)) same = false;
+        }
+        if (same && !first) { c = fc; found = true; }
+    }
+    if (!found) return std::nullopt;
+    double r = 0, g = 0, b = 0;
+    c.GetRGB().Values(r, g, b, Quantity_TOC_sRGB);
+    return std::array<float, 4>{float(r), float(g), float(b), c.Alpha()};
+}
+
+/** Each face's own colour, in face-id order (TopExp_Explorer, as face_by_index counts), or an empty
+ *  list when no face has one. */
+std::vector<StepColor> face_colors(const Handle(XCAFDoc_ColorTool)& ct, const TopoDS_Shape& solid)
+{
+    std::vector<StepColor> out;
+    bool any = false;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+        Quantity_ColorRGBA f;
+        if (ct->GetColor(ex.Current(), XCAFDoc_ColorSurf, f) || ct->GetColor(ex.Current(), XCAFDoc_ColorGen, f)) {
+            double r = 0, g = 0, b = 0;
+            f.GetRGB().Values(r, g, b, Quantity_TOC_sRGB);
+            out.push_back(std::array<float, 4>{float(r), float(g), float(b), f.Alpha()});
+            any = true;
+        } else {
+            out.push_back(std::nullopt);
+        }
+    }
+    if (!any) out.clear();
+    return out;
+}
+
+/** Orca's read_step_solids through STEPCAFControl_Reader (the STEPControl_Reader it wraps), plus
+ *  each solid's colour and its faces' colours. False when the XCAF read fails (the caller falls
+ *  back to Orca's reader). */
+bool read_step_colored(const std::string& path, std::vector<TopoDS_Shape>& solids, std::vector<StepColor>& colors,
+                       std::vector<std::vector<StepColor>>* faces = nullptr)
+{
+    try {
+        Handle(TDocStd_Document) doc;
+        XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", doc);
+        STEPCAFControl_Reader reader;
+        reader.SetColorMode(true);
+        reader.SetNameMode(false);
+        reader.SetLayerMode(false);
+        if (reader.ReadFile(path.c_str()) != IFSelect_RetDone || !reader.Transfer(doc)) return false;
+        const TopoDS_Shape shape = reader.ChangeReader().OneShape();
+        if (shape.IsNull()) return false;
+        for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) solids.push_back(ex.Current());
+        if (solids.empty()) solids.push_back(shape);
+        const Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+        const Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+        for (const TopoDS_Shape& s : solids) {
+            colors.push_back(solid_color(st, ct, s));
+            if (faces) faces->push_back(face_colors(ct, s));
+        }
+        XCAFApp_Application::GetApplication()->Close(doc);
+        return true;
+    } catch (const Standard_Failure&) {
+        solids.clear(); colors.clear();
+        if (faces) faces->clear();
+        return false;
+    }
+}
+
+json colors_json(const std::vector<StepColor>& colors)
+{
+    json a = json::array();
+    for (const StepColor& c : colors) a.push_back(c ? json::array({(*c)[0], (*c)[1], (*c)[2], (*c)[3]}) : json());
+    return a;
+}
+
+std::vector<TopoDS_Shape> read_step_blob(const Ctx& c, std::vector<StepColor>* colors = nullptr,
+                                          std::vector<std::vector<StepColor>>* faces = nullptr)
 {
     if (c.blob_len == 0) bad_param("the STEP file goes in the blob");
     const std::string path = write_temp("cad_import.step", c.blob, c.blob_len);
     std::string err;
-    std::vector<TopoDS_Shape> solids = GeometryEngine::read_step_solids(path, err);
+    std::vector<TopoDS_Shape> solids;
+    if (colors && !read_step_colored(path, solids, *colors, faces)) { solids.clear(); colors->clear(); if (faces) faces->clear(); }
+    if (solids.empty()) solids = GeometryEngine::read_step_solids(path, err);
+    if (colors && colors->size() != solids.size()) colors->assign(solids.size(), std::nullopt);
+    if (faces && faces->size() != solids.size()) faces->assign(solids.size(), {});
     ::unlink(path.c_str());
     if (solids.empty()) fail(kFailure, err.empty() ? "no solids in STEP" : err);
     return solids;
@@ -3290,7 +3410,9 @@ CAD_METHOD(surface_fill)
 CAD_METHOD(import_step)
 {
     DocState& s = writable(c.params);
-    std::vector<TopoDS_Shape> solids = read_step_blob(c);
+    std::vector<StepColor> colors;
+    std::vector<std::vector<StepColor>> faces;
+    std::vector<TopoDS_Shape> solids = read_step_blob(c, &colors, &faces);
     int first = int(s.doc.features.size());
     const std::string base = opt<std::string>(c.params, "name", "STEP");
     const bool ok = add_and_rebuild(s, [&] {
@@ -3303,7 +3425,13 @@ CAD_METHOD(import_step)
             s.doc.features.push_back(f);
         }
     });
-    return build_result(s, ok, json{{"imported", solids.size()}, {"first_feature", ok ? first : -1}});
+    // colors: one per imported solid (body), [r, g, b, a] in 0..1 (sRGB) or null (none in the file).
+    // face_colors: one per solid, its faces' colours by face id (the body's face ids right after the
+    // import), or null when no face has its own.
+    json fc = json::array();
+    for (const auto& f : faces) fc.push_back(f.empty() ? json() : colors_json(f));
+    return build_result(s, ok, json{{"imported", solids.size()}, {"first_feature", ok ? first : -1}, {"colors", colors_json(colors)},
+                                    {"face_colors", fc}});
 }
 
 CAD_METHOD(import_mesh)

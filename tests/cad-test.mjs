@@ -539,6 +539,25 @@ ok(imp.ok && near(vImp, vols[0], 1e-6) && tImp.face_count === t2.face_count, `ST
   ok(Buffer.compare(m0, m1) === 0, `imported STEP body: plate mesh identical after save → reopen (${m0.length} B)`);
   C('doc_close', { doc: re.doc });
 }
+// STEP colours (import_step `colors` / `face_colors`, one entry per imported solid).
+ok(Array.isArray(imp.colors) && imp.colors.length === imp.imported && Array.isArray(imp.face_colors) && imp.face_colors.length === imp.imported,
+  `import_step: colors / face_colors per solid (${JSON.stringify(imp.colors)})`);
+{
+  // A KiCad part coloured face by face (third-party, not committed: STEP_FIXTURES or the editor's
+  // test-fixtures/step-third-party when present).
+  const fx = join(process.env.STEP_FIXTURES ?? join(here, '..', '..', '..', 'cad-project', 'test-fixtures', 'step-third-party'), 'resistor-kicad-stepup.step');
+  if (existsSync(fx)) {
+    const { doc: d3 } = C('doc_new');
+    const r = C('import_step', { doc: d3 }, new Uint8Array(readFileSync(fx)));
+    const faces = r.face_colors?.[0];
+    const t3 = C('query_topology', { doc: d3, body: 0 });
+    ok(r.ok && Array.isArray(faces) && faces.length === t3.face_count && new Set(faces.map((c) => JSON.stringify(c))).size >= 2,
+      `import_step colours: ${faces?.length} faces (${t3.face_count} in the body), ${new Set((faces ?? []).map((c) => JSON.stringify(c))).size} colours`);
+    C('doc_close', { doc: d3 });
+  } else {
+    console.log('SKIP import_step face colours (no resistor-kicad-stepup.step fixture)');
+  }
+}
 const sm = C('step_to_mesh', {}, step.blob);
 ok(sm.solids === 1 && meshStats(sm.blob, sm.meshes[0]).openEdges === 0, 'step_to_mesh (stateless) → watertight mesh');
 
