@@ -397,17 +397,25 @@ build_expat() {
 
 # Orca 2.5.4 pins expat 2.10.0 (its entity-amplification guard is a security boundary;
 # deps_src/expat was dropped upstream, so the engine build links this one). preFlight's
-# build_expat above keeps 2.6.4 for its own pin; if both run against one prefix the
-# stamp file tells them apart. Same flags as orca's deps/EXPAT/EXPAT.cmake.
+# build_expat above keeps 2.6.4 for its own pin at $PREFIX/lib; this one installs into
+# its own $PREFIX/orca-expat so neither build can clobber the other regardless of order
+# (FindEXPAT.cmake points the engine at orca-expat). Same flags as orca's
+# deps/EXPAT/EXPAT.cmake. Note: the release tarball carries the library at its top
+# level (unlike the git archive used for 2.6.4, which nests it under expat/).
 build_expat_orca() {
-  [[ -f "$PREFIX/lib/expat-2.10.0.stamp" ]] && { echo "expat 2.10.0: up to date"; return; }
+  local dest="$PREFIX/orca-expat"
+  [[ -f "$dest/lib/expat-2.10.0.stamp" ]] && { echo "expat 2.10.0: up to date"; return; }
   fetch "expat-2.10.0.tar.gz" "https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.gz"
+  echo "5466a341f9c692ef7a958a6881311be597f8e1ce345984cf78414f54793dea4c  $DL/expat-2.10.0.tar.gz" | sha256sum -c - > /dev/null \
+    || { echo "expat 2.10.0: sha256 mismatch" >&2; exit 1; }
   rm -rf "$SRC/expat-2.10.0"; mkdir -p "$SRC/expat-2.10.0"
   tar xf "$DL/expat-2.10.0.tar.gz" -C "$SRC/expat-2.10.0" --strip-components=1
-  em_cmake_lib expat-orca "$SRC/expat-2.10.0/expat" -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_EXAMPLES=OFF \
+  local saved="$PREFIX"; PREFIX="$dest"
+  em_cmake_lib expat-orca "$SRC/expat-2.10.0" -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_EXAMPLES=OFF \
     -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF -DEXPAT_BUILD_PKGCONFIG=OFF -DEXPAT_SHARED_LIBS=OFF \
     -DEXPAT_DTD=ON -DEXPAT_GE=ON
-  touch "$PREFIX/lib/expat-2.10.0.stamp"
+  PREFIX="$saved"
+  touch "$dest/lib/expat-2.10.0.stamp"
 }
 
 # heatshrink has no build system; use the CMakeLists PrusaSlicer/preFlight ship for it.
