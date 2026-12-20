@@ -1,7 +1,10 @@
-# Use orca's bundled deps_src/expat (real library, built with the engine's
-# flags by deps_src/CMakeLists.txt as target `expat`). Report it as found so
-# the root CMakeLists doesn't define a second `expat` target.
+# Orca 2.5.4 dropped its bundled deps_src/expat and requires find_package(EXPAT 2.10.0).
+# Use the wasm-deps expat prefix built by `bash build-deps.sh expat-orca` (2.10.0, the
+# version Orca pins, same XML_DTD/XML_GE flags as its deps/EXPAT/EXPAT.cmake). The lib's
+# headers install under <prefix>/include/expat, where `#include <expat.h>` resolves.
+# Report found so the root CMakeLists doesn't try to build a second expat itself.
 set(EXPAT_FOUND TRUE)
-set(EXPAT_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../orca/deps_src/expat")
+set(EXPAT_VERSION "2.10.0")
+set(EXPAT_INCLUDE_DIRS "${WASM_DEPS_PREFIX}/include/expat")
 set(EXPAT_INCLUDE_DIR "${EXPAT_INCLUDE_DIRS}")
-set(EXPAT_LIBRARIES expat)
+set(EXPAT_LIBRARIES "${WASM_DEPS_PREFIX}/lib/libexpat.a")

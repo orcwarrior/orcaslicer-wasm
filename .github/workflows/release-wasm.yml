@@ -53,7 +53,10 @@ jobs:
           key: deps-${{ runner.os }}-${{ hashFiles('toolchain/build-deps.sh', 'toolchain/env.sh', 'toolchain/bootstrap.sh') }}
       - name: Build dependencies
         if: steps.deps.outputs.cache-hit != 'true'
-        run: NPROC=4 bash toolchain/build-deps.sh all && NPROC=4 bash toolchain/build-deps.sh preflight-extras
+        run: |
+          NPROC=4 bash toolchain/build-deps.sh all
+          NPROC=4 bash toolchain/build-deps.sh preflight-extras
+          NPROC=4 bash toolchain/build-deps.sh expat-orca   # orca 2.5.4 pins expat 2.10.0
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -88,4 +91,78 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+  # Optional multi-threaded (pthreads) engine, built next to the single-threaded one.
+  # Separate cache namespace (the -mt dep prefix and the shared cgal/occt-headers are
+  # built here too, since all-mt does not cover them).
+  orca-mt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends build-essential m4 xz-utils unzip curl git python3 ccache
+
+      - name: Cache toolchain
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            toolchain/emsdk
+            toolchain/cmake
+            toolchain/tools
+          key: tools-mt-${{ runner.os }}-${{ hashFiles('toolchain/bootstrap.sh') }}
+      - name: Bootstrap toolchain
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: bash toolchain/bootstrap.sh
+
+      - name: Cache dependencies
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            toolchain/install-mt
+            toolchain/cgal-6.2.1
+            toolchain/cgal-6.1
+            toolchain/occt-headers-8.0.1
+          key: deps-mt-${{ runner.os }}-${{ hashFiles('toolchain/build-deps.sh', 'toolchain/env.sh', 'toolchain/bootstrap.sh') }}
+      - name: Build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          bash toolchain/build-deps.sh cgal   # header-only, shared with the ST build
+          WASM_THREADS=1 NPROC=4 bash toolchain/build-deps.sh all-mt
+          WASM_THREADS=1 NPROC=4 bash toolchain/build-deps.sh expat-orca
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: toolchain/ccache-cache
+          key: ccache-orca-mt-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: ccache-orca-mt-${{ runner.os }}-
+
+      - name: Build engine
+        run: WASM_THREADS=1 NPROC=4 bash scripts/build-wasm.sh
+
+      - name: Package
+        run: |
+          mkdir -p dist-mt
+          cp build-wasm-mt/slicer.mjs build-wasm-mt/slicer.wasm build-wasm-mt/schema.json build-wasm-mt/version.json dist-mt/
+          [ -f build-wasm-mt/slicer.data ] && cp build-wasm-mt/slicer.data dist-mt/ || true
+          ls -lh dist-mt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orca-wasm-mt-${{ github.sha }}
+          path: dist-mt/
+          retention-days: 30
+
+      - name: Test
+        run: node tests/cs-slice-test.mjs build-wasm-mt
 

@@ -191,7 +191,7 @@ function checkGcode(label, res, { minLayers = 5, maxZ } = {}) {
 const t0 = Date.now();
 const mod = await instance();
 const version = JSON.parse(mod.UTF8ToString(mod._cs_version()));
-ok(version.engine === 'orca' && version.version === '2.5.0', `version ${JSON.stringify(version)}`);
+ok(version.engine === 'orca' && version.version === '2.5.4', `version ${JSON.stringify(version)}`);
 const MT = typeof mod._cs_slice_start === 'function';
 console.log(MT ? `multi-threaded build: ${mod._cs_thread_count()} threads${process.env.CS_SYNC === '1' ? ' (CS_SYNC: serial cs_slice)' : ''}` : 'single-threaded build');
 

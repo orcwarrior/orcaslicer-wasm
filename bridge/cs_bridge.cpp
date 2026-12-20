@@ -1995,7 +1995,15 @@ void op_wipe_tower_footprint(const json& args, ToolOut& out)
     if (!tower_local.empty()) fp_j = pts_json(tower_local.front());
     bool has_mixed = false;
     if (const auto* m = cfg.option<ConfigOptionBools>("filament_is_mixed")) has_mixed = has_any_mixed_filament(m->values);
-    const bool printed = prime_tower_is_printed(cfg, int(ids.size()), std::max(1, args.value("objects", 1)), has_mixed);
+    // 2.5.4: prime_tower_is_printed takes the plate's print sequence — ByObject with more than
+    // one instance prints no tower (normalize_fdm_2's rule). The job config is fully resolved;
+    // ByDefault is not resolved here, and desktop's get_real_print_seq() only ever answers
+    // ByLayer/ByObject, so treat anything but an explicit ByObject as ByLayer.
+    const PrintSequence print_seq =
+        cfg.has("print_sequence") && cfg.opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject
+            ? PrintSequence::ByObject
+            : PrintSequence::ByLayer;
+    const bool printed = prime_tower_is_printed(cfg, print_seq, int(ids.size()), std::max(1, args.value("objects", 1)), has_mixed);
     out.result = {{"printed", printed}, {"towerType", tower_type == WipeTowerType::Type1 ? "Type1" : "Type2"},
                   {"width", w}, {"depth", d}, {"height", fp.height}, {"brim", brim}, {"coneMargin", cone}, {"rotation", rotation},
                   {"filaments", ids}, {"outline", pts_json(outline)}, {"footprint", fp_j}, {"printableArea", bed_j},
